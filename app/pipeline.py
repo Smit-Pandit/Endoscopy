@@ -19,6 +19,13 @@ INFO = {
               'so polyps are usually assessed further.'),
     'bleeding': ('Blood / bleeding', 'Visible blood in the bowel. It can come from many sources, such as ulcers or abnormal '
                  'blood vessels, and the source is not always visible in the same frames.'),
+    'angiectasia': ('Angiectasia (vascular malformation)', 'Small, abnormal, dilated blood vessels in the bowel lining that look like red spots or spider-like patches. '
+                    'They are a common cause of hidden bleeding and anaemia, and can often be treated with endoscopic therapy.'),
+    'lymphangiectasia': ('Lymphangiectasia', 'Dilated lymph vessels that appear as white spots or patches in the lining. Usually harmless, '
+                         'but widespread ones can cause protein loss and should be reviewed in clinical context.'),
+    'colitis': ('Colitis / IBD', 'Inflammation of the bowel lining (redness, swelling, loss of the normal vessel pattern, ulceration). '
+                "Causes include inflammatory bowel disease (Crohn's disease, ulcerative colitis), infection and medicines. "
+                'Added by the reviewer; the model does not detect this directly.'),
     'other': ('Other finding', "A finding outside the model's categories, described in the reviewer note."),
 }
 
@@ -263,7 +270,7 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
              'raw_switches': int((np.diff(P.argmax(1)) != 0).sum()), 'hmm_switches': int((np.diff(hmm) != 0).sum()),
              'candidates_before_dedup': n_before, 'candidates_after_dedup': len(events)}
     data = {'video_id': title, 'title': title, 'duration': hms(n_total / fps), 'n_frames_analysed': len(frame_no),
-            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions,
+            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions, 'review_labels': lesions + [c for c in ('angiectasia', 'colitis') if c not in lesions] + ['other'],
             'info': INFO, 'events': events, 'stats': stats}
     progress(1.0, f'Done: {len(events)} candidate regions ({n_before} before removing duplicates), {shown} thumbnails to review')
     return data

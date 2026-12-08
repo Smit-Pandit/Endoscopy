@@ -1,32 +1,36 @@
 {
-  "model_dir": "../cv2024_biomedclip_results",
-  "port": 8765,
-  "every_n": 5,
-  "batch_size": 128,
-  "default_calibration": {
-    "normal": 0.0,
-    "polyp": -2.0,
-    "ulcer": -0.75,
-    "bleeding": 0.25
-  },
-  "default_thresholds": {
-    "polyp": 0.4,
-    "ulcer": 0.3,
-    "bleeding": 0.3
-  },
-  "smooth_win": 3,
-  "gap_frames": 2,
-  "min_event_frames": 2,
-  "max_event_frames": 200,
-  "thumbs_per_event": 6,
-  "max_events": 300,
-  "hmm_mean_run_normal": 300,
-  "hmm_mean_run_lesion": 10,
-  "hmm_lesion_rate": 0.5,
-  "dedup": true,
-  "dedup_similarity": 0.9,
-  "dedup_max_gap_sec": 30,
-  "dedup_same_type_only": true,
-  "thumb_diversity_sim": 0.97,
-  "dedup_max_span_sec": 90
+ "model_dir": "../cv2024_biomedclip_results",
+ "port": 8765,
+ "every_n": 5,
+ "batch_size": 128,
+ "default_calibration": {
+  "normal": 0.0,
+  "polyp": -2.0,
+  "ulcer": -0.75,
+  "bleeding": 0.25,
+  "angiectasia": 0.0,
+  "lymphangiectasia": 0.0
+ },
+ "default_thresholds": {
+  "polyp": 0.4,
+  "ulcer": 0.3,
+  "bleeding": 0.3,
+  "angiectasia": 0.3,
+  "lymphangiectasia": 0.4
+ },
+ "smooth_win": 3,
+ "gap_frames": 2,
+ "min_event_frames": 2,
+ "max_event_frames": 200,
+ "thumbs_per_event": 6,
+ "max_events": 300,
+ "hmm_mean_run_normal": 300,
+ "hmm_mean_run_lesion": 10,
+ "hmm_lesion_rate": 0.5,
+ "dedup": true,
+ "dedup_similarity": 0.9,
+ "dedup_max_gap_sec": 30,
+ "dedup_same_type_only": true,
+ "thumb_diversity_sim": 0.97,
+ "dedup_max_span_sec": 90
 }

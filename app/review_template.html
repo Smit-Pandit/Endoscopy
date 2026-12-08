@@ -90,7 +90,7 @@ function render(){
     const card = document.createElement('div');
     card.className = 'card' + (x.status ? ' ' + x.status : '') + (i === focusIdx ? ' focus' : '');
     card.id = 'card-' + e.id;
-    const opts = DATA.lesions.concat(['other']).map(c => `<option value="${c}" ${x.label === c ? 'selected' : ''}>${esc(nice(c))}</option>`).join('');
+    const opts = (DATA.review_labels || DATA.lesions.concat(['other'])).map(c => `<option value="${c}" ${x.label === c ? 'selected' : ''}>${esc(nice(c))}</option>`).join('');
     card.innerHTML = `
       <div class="head"><span class="tag">#${e.id} · model suggests: ${esc(nice(e.type))}</span>
         <span>${e.start} – ${e.end}</span><span>${e.n_frames} frames</span>
