@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Capsule review: __TITLE__</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f5f7;color:#222}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #ddd;padding:10px 16px}
+header h1{font-size:17px;margin:0 0 4px}
+.meta{font-size:12px;color:#555}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;font-size:13px}
+.bar input,.bar select{font-size:13px;padding:3px 5px}
+button{font-size:13px;padding:5px 10px;border:1px solid #bbb;border-radius:4px;background:#fff;cursor:pointer}
+button.primary{background:#1f5fbf;color:#fff;border-color:#1f5fbf}
+.prog{flex:1;min-width:160px;height:8px;background:#e5e5e5;border-radius:4px;overflow:hidden}
+.prog div{height:100%;background:#2e9d57}
+main{padding:14px 16px;max-width:1250px;margin:auto}
+.card{background:#fff;border:2px solid #ddd;border-radius:6px;padding:10px;margin-bottom:12px}
+.card.focus{border-color:#1f5fbf;box-shadow:0 0 0 2px #cfe0fb}
+.card.confirmed{border-left:8px solid #2e9d57}
+.card.rejected{border-left:8px solid #c0392b;opacity:.6}
+.card.unsure{border-left:8px solid #e0a100}
+.head{display:flex;flex-wrap:wrap;gap:12px;align-items:baseline;font-size:14px}
+.tag{font-weight:bold}
+.small{font-size:12px;color:#666}
+.thumbs{display:flex;gap:6px;overflow-x:auto;margin:8px 0}
+.thumbs figure{margin:0;text-align:center;font-size:11px;color:#555}
+.thumbs img{width:150px;height:150px;object-fit:cover;border-radius:4px;border:3px solid transparent;cursor:pointer}
+.thumbs img.key{border-color:#1f5fbf}
+.actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.actions .c{border-color:#2e9d57;color:#2e9d57}.actions .x{border-color:#c0392b;color:#c0392b}.actions .u{border-color:#e0a100;color:#a07000}
+.actions input{flex:1;min-width:200px;padding:4px}
+#lb{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10;align-items:center;justify-content:center}
+#lb img{max-width:90vw;max-height:90vh}
+.help{font-size:11px;color:#777}
+</style></head><body>
+<header>
+  <h1>Capsule endoscopy review: <span id="title"></span></h1>
+  <div class="meta" id="meta"></div>
+  <div class="bar">
+    <label>Reviewer <input id="reviewer" placeholder="name"></label>
+    <label>Show <select id="filt"><option value="all">all</option><option value="pending">pending</option><option value="confirmed">confirmed</option><option value="unsure">unsure</option><option value="rejected">rejected</option></select></label>
+    <label>Type <select id="ftype"><option value="all">all</option></select></label>
+    <label>Sort <select id="sort"><option value="conf">confidence</option><option value="time">time</option></select></label>
+    <div class="prog"><div id="progbar" style="width:0"></div></div><span id="progtxt"></span>
+    <button class="primary" id="gen">Generate report</button>
+    <button id="exp">Export decisions</button>
+    <a href="/" style="font-size:13px">Analyse another video</a>
+  </div>
+  <div class="help">Keys: J/K next/previous candidate, C confirm, X reject, U unsure. Click a thumbnail to choose the key frame, double-click to enlarge. Decisions are saved in this browser.</div>
+</header>
+<main id="list"></main>
+<div id="lb"><img id="lbimg"></div>
+<script>
+const DATA = __DATA__;
+const KEY = 'capsule-review-' + DATA.video_id;
+const state = JSON.parse(localStorage.getItem(KEY) || '{}');
+const dec = state.dec || {};
+let focusIdx = 0;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nice = c => (DATA.info[c] ? DATA.info[c][0] : c);
+const pct = x => Math.round(x * 100) + '%';
+function save(){ state.dec = dec; state.reviewer = document.getElementById('reviewer').value; localStorage.setItem(KEY, JSON.stringify(state)); }
+function d(id){ const e = DATA.events.find(e => e.id === id); if(!dec[id]) dec[id] = {status:null, label:e.type, key:0, note:''}; return dec[id]; }
+
+document.getElementById('title').textContent = DATA.title;
+document.getElementById('meta').textContent =
+  `Video ${DATA.duration} · ${DATA.n_frames_analysed} frames analysed · ${DATA.events.length} candidate regions covering ${DATA.flag_share} of the video · sensitivity-first thresholds: ` +
+  Object.entries(DATA.thresholds).map(([k,v]) => `${k} ≥ ${pct(v)}`).join(', ') +
+  (DATA.stats ? ` · analysed in ${Math.round(DATA.stats.seconds / 60)} min · ${DATA.stats.thumbnails_to_review} thumbnails to review` +
+   (DATA.stats.candidates_before_dedup > DATA.events.length ? ` · ${DATA.stats.candidates_before_dedup - DATA.events.length} duplicates merged` : '') : '');
+document.getElementById('reviewer').value = state.reviewer || '';
+document.getElementById('reviewer').oninput = save;
+const ft = document.getElementById('ftype');
+DATA.lesions.forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = nice(c); ft.appendChild(o); });
+
+function visible(){
+  const f = document.getElementById('filt').value, t = ft.value, s = document.getElementById('sort').value;
+  let ev = DATA.events.filter(e => {
+    const st = (dec[e.id] && dec[e.id].status) || 'pending';
+    return (f === 'all' || f === st) && (t === 'all' || e.type === t);
+  });
+  ev.sort(s === 'time' ? (a,b) => a.start_sec - b.start_sec : (a,b) => b.peak - a.peak);
+  return ev;
+}
+function render(){
+  const ev = visible(), list = document.getElementById('list');
+  if (focusIdx >= ev.length) focusIdx = Math.max(0, ev.length - 1);
+  list.innerHTML = ev.length ? '' : '<p>No candidates match this filter.</p>';
+  ev.forEach((e, i) => {
+    const x = dec[e.id] || {status:null, label:e.type, key:0, note:''};
+    const card = document.createElement('div');
+    card.className = 'card' + (x.status ? ' ' + x.status : '') + (i === focusIdx ? ' focus' : '');
+    card.id = 'card-' + e.id;
+    const opts = DATA.lesions.concat(['other']).map(c => `<option value="${c}" ${x.label === c ? 'selected' : ''}>${esc(nice(c))}</option>`).join('');
+    card.innerHTML = `
+      <div class="head"><span class="tag">#${e.id} · model suggests: ${esc(nice(e.type))}</span>
+        <span>${e.start} – ${e.end}</span><span>${e.n_frames} frames</span>
+        <span>peak ${pct(e.peak)} · mean ${pct(e.mean)}</span>
+        <span class="small">${esc(e.other || '')}</span>
+        ${e.segments && e.segments.length > 1 ? `<span class="small">merged: seen ${e.segments.length} times (${e.segments.map(esc).join(', ')})</span>` : ''}</div>
+      <div class="thumbs">${e.thumbs.map((t, j) => `<figure><img data-j="${j}" class="${j === x.key ? 'key' : ''}" src="data:image/jpeg;base64,${t.img}"><figcaption>${t.t} · ${pct(t.p)}</figcaption></figure>`).join('')}</div>
+      <div class="actions">
+        <button class="c">Confirm (C)</button><button class="x">Reject (X)</button><button class="u">Unsure (U)</button>
+        <label>Finding <select class="lab">${opts}</select></label>
+        <input class="note" placeholder="note (optional), e.g. size, location, appearance" value="${esc(x.note)}">
+      </div>`;
+    card.querySelector('.c').onclick = () => act(e.id, 'confirmed');
+    card.querySelector('.x').onclick = () => act(e.id, 'rejected');
+    card.querySelector('.u').onclick = () => act(e.id, 'unsure');
+    card.querySelector('.lab').onchange = ev2 => { d(e.id).label = ev2.target.value; save(); };
+    card.querySelector('.note').oninput = ev2 => { d(e.id).note = ev2.target.value; save(); };
+    card.querySelectorAll('.thumbs img').forEach(img => {
+      img.onclick = () => { d(e.id).key = +img.dataset.j; save(); render(); };
+      img.ondblclick = () => { document.getElementById('lbimg').src = img.src; document.getElementById('lb').style.display = 'flex'; };
+    });
+    card.onmousedown = () => { focusIdx = i; markFocus(); };
+    list.appendChild(card);
+  });
+  progress();
+}
+function markFocus(){
+  document.querySelectorAll('.card').forEach((c, i) => c.classList.toggle('focus', i === focusIdx));
+}
+function act(id, status){
+  d(id).status = status; save();
+  const n = visible().length; render();
+  if (document.getElementById('filt').value === 'all') focusIdx = Math.min(focusIdx + 1, n - 1);
+  markFocus(); scrollFocus();
+}
+function scrollFocus(){ const c = document.querySelectorAll('.card')[focusIdx]; if (c) c.scrollIntoView({block:'center', behavior:'smooth'}); }
+function progress(){
+  const done = DATA.events.filter(e => dec[e.id] && dec[e.id].status).length;
+  document.getElementById('progbar').style.width = (DATA.events.length ? 100 * done / DATA.events.length : 100) + '%';
+  document.getElementById('progtxt').textContent = `${done}/${DATA.events.length} reviewed`;
+}
+document.getElementById('lb').onclick = () => document.getElementById('lb').style.display = 'none';
+['filt','ftype','sort'].forEach(id => document.getElementById(id).onchange = () => { focusIdx = 0; render(); });
+document.addEventListener('keydown', k => {
+  if (['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+  const ev = visible(); if (!ev.length) return;
+  const key = k.key.toLowerCase();
+  if (key === 'j') { focusIdx = Math.min(focusIdx + 1, ev.length - 1); markFocus(); scrollFocus(); }
+  else if (key === 'k') { focusIdx = Math.max(focusIdx - 1, 0); markFocus(); scrollFocus(); }
+  else if (key === 'c') act(ev[focusIdx].id, 'confirmed');
+  else if (key === 'x') act(ev[focusIdx].id, 'rejected');
+  else if (key === 'u') act(ev[focusIdx].id, 'unsure');
+});
+
+function download(name, text, type){
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click();
+}
+document.getElementById('exp').onclick = () => {
+  const out = DATA.events.map(e => Object.assign({id:e.id, model_type:e.type, start:e.start, end:e.end, start_sec:e.start_sec, end_sec:e.end_sec,
+    video_frames:e.video_frames, peak:e.peak}, dec[e.id] || {status:null}));
+  download(`${DATA.video_id}_review_decisions.json`, JSON.stringify({video_id:DATA.video_id, reviewer:document.getElementById('reviewer').value,
+    exported:new Date().toISOString(), decisions:out}, null, 2), 'application/json');
+};
+
+function buildReport(){
+  const rev = document.getElementById('reviewer').value || '(not given)';
+  const conf = DATA.events.filter(e => dec[e.id] && dec[e.id].status === 'confirmed').sort((a,b) => a.start_sec - b.start_sec);
+  const uns = DATA.events.filter(e => dec[e.id] && dec[e.id].status === 'unsure').sort((a,b) => a.start_sec - b.start_sec);
+  const nrej = DATA.events.filter(e => dec[e.id] && dec[e.id].status === 'rejected').length;
+  const npend = DATA.events.length - conf.length - uns.length - nrej;
+  const groups = {};
+  conf.forEach(e => { const l = dec[e.id].label; (groups[l] = groups[l] || []).push(e); });
+  const impression = Object.keys(groups).length
+    ? 'Findings: ' + Object.entries(groups).map(([l, v]) => `${nice(l).toLowerCase()} (${v.length} region${v.length > 1 ? 's' : ''})`).join('; ') + '.'
+    : 'No ulcer, polyp or bleeding confirmed on review.';
+  const notSeen = DATA.lesions.filter(c => !groups[c]).map(nice);
+  const row = (e, n) => { const x = dec[e.id], t = e.thumbs[x.key || 0];
+    return `<tr><td>${n}</td><td><b>${esc(nice(x.label))}</b>${x.label !== e.type ? `<br><small>model suggested ${esc(nice(e.type))}</small>` : ''}</td>
+      <td>${e.start} – ${e.end}</td><td>${pct(e.peak)}</td><td>${esc(x.note) || '–'}</td>
+      <td><img src="data:image/jpeg;base64,${t.img}" style="width:170px;border-radius:4px"><br><small>${t.t}</small></td></tr>`; };
+  const table = list => `<table><tr><th>#</th><th>Finding</th><th>Video time</th><th>Model peak</th><th>Reviewer note</th><th>Key frame</th></tr>${list.map((e, i) => row(e, i + 1)).join('')}</table>`;
+  const explain = Object.keys(groups).filter(l => DATA.info[l]).map(l => `<li><b>${esc(DATA.info[l][0])}:</b> ${esc(DATA.info[l][1])}</li>`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Capsule endoscopy report ${esc(DATA.video_id)}</title>
+  <style>body{font-family:Arial,sans-serif;max-width:900px;margin:24px auto;color:#222;line-height:1.45}h1{font-size:21px;margin-bottom:2px}
+  h2{font-size:15px;border-bottom:1px solid #ccc;padding-bottom:3px;margin-top:24px}table{border-collapse:collapse;width:100%}
+  td,th{border:1px solid #ddd;padding:6px;font-size:13px;vertical-align:top}th{background:#f3f3f3;text-align:left}
+  .imp{background:#eef5ff;border:1px solid #b9d2f5;padding:10px}.note{background:#fff6e0;border:1px solid #f0d58c;padding:10px;font-size:12px}
+  @media print{.noprint{display:none}}</style></head><body>
+  <div class="noprint" style="text-align:right"><button onclick="window.print()">Print / save as PDF</button></div>
+  <h1>Capsule endoscopy report</h1>
+  <div>${esc(DATA.title)} · video length ${DATA.duration} · reviewed by ${esc(rev)} on ${new Date().toISOString().slice(0,10)}</div>
+  <h2>Impression</h2><div class="imp"><b>${esc(impression)}</b>${notSeen.length ? '<br>Not seen: ' + esc(notSeen.join(', ')) + '.' : ''}</div>
+  <h2>Confirmed findings</h2>${conf.length ? table(conf) : '<p>None.</p>'}
+  ${uns.length ? `<h2>Uncertain, for second opinion</h2>${table(uns)}` : ''}
+  ${explain ? `<h2>What these findings mean</h2><ul>${explain}</ul>` : ''}
+  <h2>How this report was made</h2><p style="font-size:12px">An AI model (fine-tuned BiomedCLIP with temporal HMM smoothing) screened
+  ${DATA.n_frames_analysed} frames and flagged ${DATA.events.length} candidate regions (${DATA.flag_share} of the video) using sensitivity-first thresholds.
+  The reviewer confirmed ${conf.length}, rejected ${nrej}, marked ${uns.length} as uncertain${npend ? ` and left ${npend} unreviewed` : ''}.
+  Only reviewer-confirmed findings appear in the impression.</p>
+  <div class="note"><b>AI-assisted report.</b> Candidate regions were selected by software and every finding above was confirmed by the named reviewer.
+  Regions not flagged by the software were not reviewed in this workflow. Research prototype, not a certified medical device.</div></body></html>`;
+}
+document.getElementById('gen').onclick = () => {
+  const pending = DATA.events.filter(e => !(dec[e.id] && dec[e.id].status)).length;
+  if (pending && !document.getElementById('gen').dataset.warned) {
+    document.getElementById('progtxt').textContent = `${pending} not yet reviewed: click Generate again to continue anyway`;
+    document.getElementById('gen').dataset.warned = '1'; return;
+  }
+  const html = buildReport();
+  const w = window.open('', '_blank');
+  if (w) { w.document.write(html); w.document.close(); }
+  download(`${DATA.video_id}_report.html`, html, 'text/html');
+};
+render();
+</script></body></html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Capsule review: analyse a video</title>
+<style>
+body{font-family:Arial,Helvetica,sans-serif;background:#f4f5f7;color:#222;margin:0}
+.box{max-width:640px;margin:48px auto;background:#fff;border:1px solid #ddd;border-radius:8px;padding:24px}
+h1{font-size:20px;margin:0 0 6px}p{font-size:14px;color:#555}
+#drop{border:2px dashed #9bb4dc;border-radius:8px;padding:34px;text-align:center;cursor:pointer;color:#456;margin:16px 0}
+#drop.over{background:#eef5ff}
+label{display:block;font-size:13px;margin:10px 0 4px}
+input[type=text],select{width:100%;padding:6px;font-size:14px;box-sizing:border-box}
+button{margin-top:16px;font-size:15px;padding:8px 16px;background:#1f5fbf;color:#fff;border:0;border-radius:5px;cursor:pointer}
+button:disabled{background:#9aa}
+.bar{height:10px;background:#e5e5e5;border-radius:5px;overflow:hidden;margin-top:6px}.bar div{height:100%;width:0;background:#2e9d57;transition:width .4s}
+#msg{font-size:13px;margin-top:8px;min-height:18px}.err{color:#c0392b}
+.small{font-size:12px;color:#777}
+</style></head><body>
+<div class="box">
+  <h1>Capsule endoscopy: AI-assisted review</h1>
+  <p>Choose a capsule video. It is analysed on this computer only. The model flags possible polyps, ulcers and bleeding,
+     and you confirm or reject each one before a report is made.</p>
+  <div id="drop">Drop a video here or click to choose<br><span class="small">.mp4, .avi, .mov, .mkv</span></div>
+  <input type="file" id="file" accept="video/*,.mp4,.avi,.mov,.mkv" hidden>
+  <div id="fname" class="small"></div>
+  <label>Case name (shown on the report)</label><input type="text" id="title" placeholder="e.g. Patient 012, capsule study 2026-12-08">
+  <label>Detail</label>
+  <select id="every"><option value="3">High: every 3rd frame (slower)</option><option value="5" selected>Standard: every 5th frame</option><option value="10">Fast: every 10th frame</option></select>
+  <button id="go" disabled>Analyse video</button>
+  <div style="margin-top:18px"><div class="small">Upload</div><div class="bar"><div id="up"></div></div>
+  <div class="small" style="margin-top:8px">Analysis</div><div class="bar"><div id="an"></div></div></div>
+  <div id="msg"></div>
+  <p class="small">Research prototype. Every finding must be confirmed by a qualified reviewer.</p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let file = null;
+function pick(f){ file = f; $('fname').textContent = f ? `${f.name} (${(f.size/1e6).toFixed(0)} MB)` : ''; $('go').disabled = !f;
+  if (f && !$('title').value) $('title').value = f.name.replace(/\.[^.]+$/, ''); }
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => pick(e.target.files[0]);
+['dragenter','dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+$('drop').addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+function msg(t, err){ $('msg').textContent = t; $('msg').className = err ? 'err' : ''; }
+$('go').onclick = () => {
+  if (!file) return;
+  $('go').disabled = true; msg('Uploading to the local analysis server');
+  const q = new URLSearchParams({name: file.name, title: $('title').value, every_n: $('every').value});
+  const x = new XMLHttpRequest();
+  x.open('POST', '/upload?' + q);
+  x.upload.onprogress = e => { if (e.lengthComputable) $('up').style.width = (100 * e.loaded / e.total) + '%'; };
+  x.onload = () => {
+    if (x.status !== 200) { msg('Upload failed: ' + x.responseText, true); $('go').disabled = false; return; }
+    $('up').style.width = '100%'; poll(JSON.parse(x.responseText).job);
+  };
+  x.onerror = () => { msg('Upload failed: is the server still running?', true); $('go').disabled = false; };
+  x.send(file);
+};
+function poll(job){
+  fetch('/status?job=' + job).then(r => r.json()).then(s => {
+    $('an').style.width = (100 * (s.frac || 0)) + '%';
+    if (s.error) { msg('Analysis failed: ' + s.error, true); $('go').disabled = false; return; }
+    msg(s.msg || '');
+    if (s.done) { location.href = '/review?job=' + job; return; }
+    setTimeout(() => poll(job), 1500);
+  }).catch(() => setTimeout(() => poll(job), 3000));
+}
+</script></body></html>
