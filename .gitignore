@@ -6,7 +6,12 @@
 *.key
 secrets/
 credentials.json
-
+# datasets
+cv2024_biomedclip_results/
+sample videos/
+optional/
+old/
+data/
 # Python
 __pycache__/
 *.py[cod]
@@ -25,8 +30,7 @@ htmlcov/
 dist/
 build/
 *.egg-info/
-cv2024_biomedclip_results/
-sample videos/
+
 # Node.js
 node_modules/
 .npm/
