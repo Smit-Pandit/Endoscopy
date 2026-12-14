@@ -1,18 +1,32 @@
 # ===== Cell 1 =====
-!pip -q install open_clip_torch==2.23.0 transformers==4.35.2 scikit-learn pandas matplotlib openpyxl
+%pip install -q open_clip_torch==2.23.0 transformers==4.35.2 scikit-learn pandas matplotlib openpyxl einops gdown
 
 # ===== Cell 2 =====
-from google.colab import drive
-drive.mount('/content/drive')
+import os, sys
+try:
+    from google.colab import drive; drive.mount('/content/drive'); IN_COLAB = True
+except ImportError:
+    IN_COLAB = False
 
 # ---------------- CONFIG ----------------
-CACHE   = '/content/drive/MyDrive/capsule/cv2024_raw'          # zips kept on Drive, downloaded once
-LOCAL   = '/content/cv2024'                                     # unzipped here (fast local disk)
-OUT_DIR = '/content/drive/MyDrive/capsule/runs/cv2024_galar_biomedclip'   # new folder, keeps your first model
+BACKBONE = 'endofm'   # 'biomedclip' or 'endofm' (Endo-FM, pretrained on endoscopy video)
+if IN_COLAB:
+    BASE    = '/content/drive/MyDrive/capsule'
+    LOCAL   = '/content/cv2024'                               # unzipped here (fast local disk)
+    OUT_DIR = f'{BASE}/runs/cv2024_galar_{BACKBONE}'
+else:                                                         # running on your own PC
+    PROJECT = r'C:\AI\ULCER CLAUDE'
+    BASE    = os.path.join(PROJECT, 'data')                   # put galar_256 (and optionally cv2024_raw zips) here
+    LOCAL   = os.path.join(BASE, 'cv2024')
+    OUT_DIR = os.path.join(PROJECT, f'cv2024_galar_{BACKBONE}')  # the app can point model_dir here
+    APP_DIR = os.path.join(PROJECT, 'app')                    # holds the endofm/ model code
+CACHE = os.path.join(BASE, 'cv2024_raw')
+ENDOFM_WEIGHTS = os.path.join(BASE, 'endo_fm.pth')            # downloaded automatically if missing (~1 GB)                      # Capsule Vision zips, downloaded once
 
 # Galar frames prepared by optional/00_prepare_galar.ipynb (skipped if the folder doesn't exist)
 USE_GALAR  = True
-GALAR_ROOT = '/content/drive/MyDrive/capsule/galar_256'
+GALAR_ROOT = os.path.join(BASE, 'galar_256')
+GALAR_SKIP = ['ulcer', 'erosion', 'bleeding', 'angiectasia']   # Galar labels whole segments: these classes added false alarms on real videos
 GALAR_TEST_FRAC = 0.2     # share of Galar VIDEOS held out for testing (the rest: 85% train, 15% val)
 
 # Model classes (keep 'normal' first)
@@ -27,7 +41,7 @@ MERGE_EROSION_INTO_ULCER = True    # True = one 'ulcer' class covering ulcers an
 
 MAX_NORMAL_TRAIN = 20000  # cap 'normal' in training only (it has ~28k); val/test stay untouched
 BATCH_SIZE      = 64
-NUM_WORKERS     = 2
+NUM_WORKERS     = 2 if IN_COLAB else 0   # 0 on Windows: notebook workers can't start there
 PROBE_EPOCHS    = 5
 FINETUNE_EPOCHS = 10
 UNFREEZE_BLOCKS = 4       # last N ViT blocks trained in stage 2
@@ -36,7 +50,11 @@ SKIP_TRAINING   = False   # True = load the saved best.pt instead of training ag
 # ----------------------------------------
 if MERGE_EROSION_INTO_ULCER:
     LABEL_MAP['erosion'] = 'ulcer'; CLASSES = [c for c in CLASSES if c != 'erosion']
-import os; os.makedirs(OUT_DIR, exist_ok=True); os.makedirs(CACHE, exist_ok=True)
+os.makedirs(OUT_DIR, exist_ok=True); os.makedirs(CACHE, exist_ok=True)
+import torch
+if not torch.cuda.is_available():
+    raise SystemExit('No GPU found by PyTorch. Install the CUDA build: pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124')
+print('GPU:', torch.cuda.get_device_name(0), f'({torch.cuda.get_device_properties(0).total_memory/1e9:.0f} GB)')
 
 # ===== Cell 3 =====
 # ---- Download Capsule Vision 2024 (figshare) ----
@@ -49,7 +67,13 @@ for name, url in FILES.items():
     dst = f'{CACHE}/{name}'
     if not os.path.exists(dst) or os.path.getsize(dst) < 1_000_000:
         print('downloading', name)
-        subprocess.run(['wget', '-q', '--show-progress', '-O', dst + '.part', url], check=True)
+        import urllib.request, time
+        t0 = [time.time()]
+        def hook(n, bs, total):
+            if time.time() - t0[0] > 10 or n * bs >= total:
+                t0[0] = time.time(); print(f'   {n * bs / 1e9:.2f} / {total / 1e9:.2f} GB', flush=True)
+        op = urllib.request.build_opener(); op.addheaders = [('User-Agent', 'Mozilla/5.0')]; urllib.request.install_opener(op)
+        urllib.request.urlretrieve(url, dst + '.part', hook)
         os.replace(dst + '.part', dst)
     out = f'{LOCAL}/{name[:-4]}'
     if not os.path.isdir(out):
@@ -85,12 +109,14 @@ df = pd.DataFrame(rows)
 assert len(df), 'No images matched. Folders seen: ' + str(list(unmatched)[:10])
 
 # ---- Galar: class folders, files named g<video>_<frame>.jpg; split by VIDEO ----
+if USE_GALAR and not os.path.isdir(GALAR_ROOT):
+    print(f'WARNING: Galar folder not found at {GALAR_ROOT}. Training WITHOUT Galar. Stop now if you want it.')
 if USE_GALAR and os.path.isdir(GALAR_ROOT):
     g_rows = []
     for folder in sorted(os.listdir(GALAR_ROOT)):
         cls = lmap.get(norm(folder))
         p = os.path.join(GALAR_ROOT, folder)
-        if cls is None or not os.path.isdir(p): continue
+        if cls is None or not os.path.isdir(p) or norm(folder) in GALAR_SKIP: continue
         for f in os.listdir(p):
             if f.lower().endswith(IMG_EXT):
                 g_rows.append({'path': os.path.join(p, f), 'label': cls, 'source': 'galar', 'video': f.split('_')[0]})
@@ -135,11 +161,16 @@ from open_clip import create_model_from_pretrained, get_tokenizer
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 HF_ID = 'hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224'
-clip_model, preprocess = create_model_from_pretrained(HF_ID)
-tokenizer = get_tokenizer(HF_ID)
-clip_model = clip_model.to(device)
-
-normalize = [t for t in preprocess.transforms if isinstance(t, T.Normalize)][0]
+if BACKBONE == 'endofm':
+    sys.path.insert(0, APP_DIR if not IN_COLAB else '/content/app')
+    from endofm import EndoFMImage, download_weights, IMAGENET_MEAN, IMAGENET_STD
+    backbone = EndoFMImage(download_weights(ENDOFM_WEIGHTS)).to(device)
+    normalize = T.Normalize(IMAGENET_MEAN, IMAGENET_STD)
+else:
+    clip_model, preprocess = create_model_from_pretrained(HF_ID)
+    tokenizer = get_tokenizer(HF_ID)
+    clip_model = clip_model.to(device)
+    normalize = [t for t in preprocess.transforms if isinstance(t, T.Normalize)][0]
 
 # Capsule frames have no fixed orientation, so rotations and flips are safe.
 train_tf = T.Compose([
@@ -197,8 +228,18 @@ class BiomedCLIPClassifier(nn.Module):
     def forward(self, x):
         return self.head(F.normalize(self.visual(x), dim=-1) * 10)
 
-model = BiomedCLIPClassifier(clip_model, CLASSES).to(device)
-if hasattr(clip_model, 'text'): del clip_model.text  # text tower no longer needed, frees memory
+class EndoFMClassifier(nn.Module):
+    # same shape as the BiomedCLIP classifier (normalised feature x10 -> linear head); no text, so a plain head init
+    def __init__(self, visual, classes):
+        super().__init__(); self.visual = visual; self.head = nn.Linear(768, len(classes))
+    def forward(self, x):
+        return self.head(F.normalize(self.visual(x), dim=-1) * 10)
+
+if BACKBONE == 'endofm':
+    model = EndoFMClassifier(backbone, CLASSES).to(device)
+else:
+    model = BiomedCLIPClassifier(clip_model, CLASSES).to(device)
+    if hasattr(clip_model, 'text'): del clip_model.text  # text tower no longer needed, frees memory
 
 def set_stage(stage):
     for p in model.visual.parameters(): p.requires_grad = False
@@ -255,7 +296,7 @@ def train_stage(stage, epochs, lr_head, lr_backbone):
         print(f'[{stage}] epoch {ep+1}/{epochs}  loss {tot/len(train_dl):.4f}  val macro-F1 {f1:.4f}')
         if f1 > best:
             best = f1
-            torch.save({'state_dict': model.state_dict(), 'classes': CLASSES}, f'{OUT_DIR}/best.pt')
+            torch.save({'state_dict': model.state_dict(), 'classes': CLASSES, 'backbone': BACKBONE}, f'{OUT_DIR}/best.pt')
     print(f'best val macro-F1 ({stage}): {best:.4f}')
     model.load_state_dict(torch.load(f'{OUT_DIR}/best.pt')['state_dict'])
 
@@ -325,12 +366,15 @@ out.to_csv(f'{OUT_DIR}/test_frame_probs_calibrated.csv', index=False)
 
 # ===== Cell 11 =====
 TARGET_RECALL = 0.90
+MAX_NORMAL_FLAG = 0.02   # tested on full Galar videos: looser thresholds flood the review with false alarms
 from sklearn.model_selection import train_test_split
 ic, ih = train_test_split(np.arange(len(Yt)), test_size=0.7, stratify=Yt, random_state=0)   # same split as site calibration
 thr = {}
 for k, c in enumerate(CLASSES):
     if c == 'normal' or (Yt[ic] == k).sum() == 0: continue
     thr[c] = float(np.quantile(Pt[ic][Yt[ic] == k, k], 1 - TARGET_RECALL))
+    # cap false alarms on real video: never let a lesion threshold pass more than MAX_NORMAL_FLAG of normal frames
+    thr[c] = max(thr[c], float(np.quantile(Pt[ic][Yt[ic] == 0, k], 1 - MAX_NORMAL_FLAG)))
 print('thresholds:', {c: round(v, 3) for c, v in thr.items()})
 
 Ph, Yh = Pt[ih], Yt[ih]

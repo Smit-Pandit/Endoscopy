@@ -16,7 +16,7 @@ button:disabled{background:#9aa}
 </style></head><body>
 <div class="box">
   <h1>Capsule endoscopy: AI-assisted review</h1>
-  <p>Choose a capsule video. It is analysed on this computer only. The model flags possible polyps, ulcers and bleeding,
+  <p>Choose a capsule video. It is analysed on this computer only. The model flags possible <b id="lesions">lesions (loading model...)</b>,
      and you confirm or reject each one before a report is made.</p>
   <div id="drop">Drop a video here or click to choose<br><span class="small">.mp4, .avi, .mov, .mkv</span></div>
   <input type="file" id="file" accept="video/*,.mp4,.avi,.mov,.mkv" hidden>
@@ -64,4 +64,12 @@ function poll(job){
     setTimeout(() => poll(job), 1500);
   }).catch(() => setTimeout(() => poll(job), 3000));
 }
-</script></body></html>
+</script><script>
+(function poll(){ fetch('/health').then(r=>r.json()).then(h=>{
+  const el=document.getElementById('lesions');
+  if(h.lesions && h.lesions.length){ const n=h.lesions.map(c=>c.replace(/_/g,' '));
+    el.textContent = n.length>1 ? n.slice(0,-1).join(', ')+' and '+n[n.length-1] : n[0]; }
+  else if(h.model_error){ el.textContent='lesions (model failed to load)'; }
+  else setTimeout(poll,2000); }).catch(()=>setTimeout(poll,3000)); })();
+</script>
+</body></html>

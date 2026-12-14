@@ -3,7 +3,7 @@
 Steps: sample frames (OpenCV) -> BiomedCLIP classifier -> calibration -> HMM smoothing -> candidate regions.
 Set CAPSULE_DUMMY_MODEL=1 to run without torch/BiomedCLIP (random probabilities, for testing the app).
 """
-import base64, io, json, os, time
+import base64, io, json, os, sys, time
 import numpy as np
 import cv2
 from PIL import Image
@@ -51,8 +51,15 @@ class Model:
             self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
             ck = torch.load(os.path.join(run_dir, 'best.pt'), map_location='cpu')
             self.classes = ck['classes']
-            clip, preprocess = create_model_from_pretrained(
-                'hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224')
+            self.backbone = ck.get('backbone', 'biomedclip')
+            if self.backbone == 'endofm':                      # Endo-FM: weights come from best.pt itself
+                sys.path.insert(0, HERE)
+                from endofm import EndoFMImage, IMAGENET_MEAN, IMAGENET_STD
+                visual = EndoFMImage()
+            else:
+                clip, preprocess = create_model_from_pretrained(
+                    'hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224')
+                visual = clip.visual
 
             class Classifier(nn.Module):
                 def __init__(s, visual, k, dim):
@@ -61,14 +68,17 @@ class Model:
                     f = F.normalize(s.visual(x), dim=-1)
                     return s.head(f * 10), f
 
-            m = Classifier(clip.visual, len(self.classes), ck['state_dict']['head.weight'].shape[1])
+            m = Classifier(visual, len(self.classes), ck['state_dict']['head.weight'].shape[1])
             m.load_state_dict(ck['state_dict'])
             self.model = m.to(self.device).eval()
             if self.device == 'cuda':
                 self.model = self.model.half()
-            norm = [t for t in preprocess.transforms if isinstance(t, T.Normalize)][0]
-            self.mean = np.array(norm.mean, dtype=np.float32)
-            self.std = np.array(norm.std, dtype=np.float32)
+            if self.backbone == 'endofm':
+                self.mean, self.std = np.array(IMAGENET_MEAN, np.float32), np.array(IMAGENET_STD, np.float32)
+            else:
+                norm = [t for t in preprocess.transforms if isinstance(t, T.Normalize)][0]
+                self.mean = np.array(norm.mean, dtype=np.float32)
+                self.std = np.array(norm.std, dtype=np.float32)
         K = len(self.classes)
         self.bias = np.zeros(K)
         if os.path.exists(cal):
@@ -195,7 +205,9 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
     win = CFG['smooth_win']
     kernel = np.ones(win) / win
     S = np.stack([np.convolve(np.pad(Praw[:, k], win // 2, mode='edge'), kernel, 'valid')[:len(Praw)] for k in li], 1)
-    flag = (S >= thr_vec).any(1) | (hmm != n0)
+    flag = (S >= thr_vec).any(1)
+    if CFG.get('hmm_can_flag', True):          # also flag regions the HMM calls lesion even below threshold
+        flag |= (hmm != n0)
     groups = []
     for t in np.where(flag)[0]:
         if groups and t - groups[-1][-1] <= CFG['gap_frames']:
@@ -229,6 +241,7 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
                 'peak': round(float(P[g, k].max()), 3), 'mean': round(float(post[span, k].mean()), 3),
                 'other': (f'also possible: {second[0][1]} ({second[0][0]:.0%})' if second and second[0][0] >= 0.2 else ''),
                 'segments': [f'{hms(sec[x[0]])}-{hms(sec[x[-1]])}' for x in segs],
+                'segment_frames': [[int(frame_no[x[0]]), int(frame_no[x[-1]])] for x in segs],
                 'thumbs': [{'img': thumb_b64(small[t]), 't': hms(sec[t]), 'p': round(float(P[t, k]), 3)} for t in picked]}
 
     events = [make_event([g]) for g in groups]
@@ -270,7 +283,7 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
              'raw_switches': int((np.diff(P.argmax(1)) != 0).sum()), 'hmm_switches': int((np.diff(hmm) != 0).sum()),
              'candidates_before_dedup': n_before, 'candidates_after_dedup': len(events)}
     data = {'video_id': title, 'title': title, 'duration': hms(n_total / fps), 'n_frames_analysed': len(frame_no),
-            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions, 'review_labels': lesions + [c for c in ('angiectasia', 'colitis') if c not in lesions] + ['other'],
+            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions, 'review_labels': lesions + [c for c in ('erosion', 'angiectasia', 'lymphangiectasia', 'colitis') if c not in lesions] + ['other'],
             'info': INFO, 'events': events, 'stats': stats}
     progress(1.0, f'Done: {len(events)} candidate regions ({n_before} before removing duplicates), {shown} thumbnails to review')
     return data

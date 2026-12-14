@@ -4,3 +4,5 @@ opencv-python-headless
 numpy
 scipy
 pillow
+einops
+gdown

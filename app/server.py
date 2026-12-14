@@ -45,6 +45,9 @@ def run_job(job_id):
         out = os.path.join(REPORTS, f"{job['safe']}_review.html")
         with open(out, 'w', encoding='utf-8') as f:
             f.write(page)
+        slim = dict(data, events=[{k: v for k, v in e.items() if k != 'thumbs'} for e in data['events']])
+        with open(os.path.join(REPORTS, f"{job['safe']}_candidates.json"), 'w', encoding='utf-8') as f:
+            json.dump(slim, f, indent=1)
         job.update(page=page, review_file=out, done=True)
         print(f"[{job_id}] done -> {out}")
     except Exception as ex:
@@ -79,7 +82,7 @@ class H(BaseHTTPRequestHandler):
             if not job or not job.get('page'): return self.send(404, 'Review not ready')
             return self.send(200, job['page'])
         if u.path == '/health':
-            return self.send(200, json.dumps({'model_ready': MODEL_READY.is_set(), 'model_error': MODEL['err']}), 'application/json')
+            return self.send(200, json.dumps({'model_ready': MODEL_READY.is_set(), 'model_error': MODEL['err'], 'lesions': [c for c in (MODEL['m'].classes if MODEL['m'] else []) if c != 'normal']}), 'application/json')
         self.send(404, 'Not found')
 
     def do_POST(self):

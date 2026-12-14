@@ -12,6 +12,17 @@ sample videos/
 optional/
 old/
 data/
+galar_only_biomedclip/
+Labels/
+cv2024_galar_endofm/
+cv2024_galar_biomedclip_v1/
+cv2024_galar_biomedclip/
+app/endofm/
+app/reviews/
+app/uploads/
+cer_kfd.py
+cer_kfd_LICENSE.txt
+
 # Python
 __pycache__/
 *.py[cod]
