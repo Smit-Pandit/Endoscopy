@@ -26,6 +26,8 @@ INFO = {
     'colitis': ('Colitis / IBD', 'Inflammation of the bowel lining (redness, swelling, loss of the normal vessel pattern, ulceration). '
                 "Causes include inflammatory bowel disease (Crohn's disease, ulcerative colitis), infection and medicines. "
                 'Added by the reviewer; the model does not detect this directly.'),
+    'unusual': ('Unusual frame', 'Not matched to a lesion type: this part of the video looks unlike the rest of it '
+                '(novelty detection). Review it and pick the right label, or reject it.'),
     'other': ('Other finding', "A finding outside the model's categories, described in the reviewer note."),
 }
 
@@ -35,10 +37,11 @@ def hms(s):
 
 
 # ----------------------------------------------------------------------------- model
-class Model:
-    def __init__(self):
+class SingleModel:
+    def __init__(self, model_dir=None):
         self.dummy = os.environ.get('CAPSULE_DUMMY_MODEL') == '1'
-        run_dir = os.path.join(HERE, CFG['model_dir'])
+        run_dir = os.path.join(HERE, model_dir or CFG['model_dir'])
+        self.name = os.path.basename(os.path.normpath(run_dir))
         cal = os.path.join(run_dir, 'calibration.json')
         thr = os.path.join(run_dir, 'thresholds.json')
         if self.dummy:
@@ -88,7 +91,7 @@ class Model:
             self.bias = np.array([d.get(c, 0.0) for c in self.classes])
         t = json.load(open(thr))['thresholds'] if os.path.exists(thr) else {}
         self.thr = {c: float(t.get(c, CFG['default_thresholds'].get(c, 0.3))) for c in self.classes if c != 'normal'}
-        print(f"model ready: classes={self.classes} device={'dummy' if self.dummy else self.device} "
+        print(f"model ready ({self.name}): classes={self.classes} device={'dummy' if self.dummy else self.device} "
               f"calibration={'file' if os.path.exists(cal) else 'config default'} "
               f"thresholds={'file' if os.path.exists(thr) else 'config default'} {self.thr}")
 
@@ -111,6 +114,63 @@ class Model:
         with torch.no_grad():
             logits, feats = self.model(x)
             return logits.float().softmax(-1).cpu().numpy(), feats.float().cpu().numpy()
+
+
+class Ensemble:
+    """Several trained models; each lesion is taken from the model listed for it in config 'models'.
+
+    config: "models": [{"dir": "../galar_only_biomedclip", "use": ["polyp", "angiectasia"]},
+                       {"dir": "../cv2024_galar_biomedclip", "use": ["ulcer", "bleeding"]}]
+    Each lesion column keeps its own model's raw probability, calibration offset and threshold.
+    The first model also supplies the image embeddings (duplicate removal, novelty scoring).
+    """
+    def __init__(self, specs):
+        self.models, self.take = [], []
+        self.classes, self.bias, self.thr = ['normal'], [0.0], {}
+        for sp in specs:
+            m = SingleModel(sp['dir'])
+            use = [c for c in sp['use'] if c in m.classes and c not in self.classes]
+            missing = [c for c in sp['use'] if c not in m.classes]
+            if missing:
+                print(f'WARNING: {m.name} has no class {missing}; skipped')
+            n0 = m.classes.index('normal')
+            for c in use:
+                k = m.classes.index(c)
+                self.take.append((len(self.models), k)); self.classes.append(c)
+                self.bias.append(float(m.bias[k] - m.bias[n0])); self.thr[c] = m.thr[c]
+            self.models.append(m)
+        self.bias = np.array(self.bias)
+        self.dummy = self.models[0].dummy
+        print(f'ensemble ready: ' + ', '.join(f"{c} <- {self.models[i].name}" for (i, _), c in zip(self.take, self.classes[1:])))
+
+    def predict(self, batch_rgb224):
+        outs = [m.predict(batch_rgb224) for m in self.models]
+        L = np.stack([outs[i][0][:, k] for i, k in self.take], 1)
+        normal = np.clip(1 - L.sum(1, keepdims=True), 1e-3, 1)
+        P = np.concatenate([normal, L], 1)
+        return P / P.sum(1, keepdims=True), outs[0][1]
+
+
+def Model():
+    specs = CFG.get('models')
+    return Ensemble(specs) if specs else SingleModel()
+
+
+# ----------------------------------------------------------------------------- novelty
+def novelty_scores(E, exclude=30, k=10, chunk=2048):
+    """Per-video novelty: 1 - mean cosine similarity to the k most similar frames that are at least
+    `exclude` sampled frames away in time. Frames that look like nothing else in this video score high.
+    Returned as a robust z-score (median / MAD over the video)."""
+    n = len(E); idx = np.arange(n); out = np.zeros(n, np.float32)
+    k = min(k, max(1, n - 2 * exclude - 1))
+    for s in range(0, n, chunk):
+        S = E[s:s + chunk] @ E.T
+        rows = idx[s:s + chunk]
+        S[np.abs(rows[:, None] - idx[None, :]) < exclude] = -1
+        top = np.partition(S, -k, axis=1)[:, -k:]
+        out[s:s + chunk] = 1 - top.mean(1)
+    med = np.median(out); mad = np.median(np.abs(out - med)) * 1.4826 + 1e-6
+    return (out - med) / mad
 
 
 # ----------------------------------------------------------------------------- frames
@@ -245,6 +305,31 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
                 'thumbs': [{'img': thumb_b64(small[t]), 't': hms(sec[t]), 'p': round(float(P[t, k]), 3)} for t in picked]}
 
     events = [make_event([g]) for g in groups]
+
+    def mark_novel(e):
+        z = e['novel_z']
+        e.update(type='unusual', peak=round(min(z / 10, 0.999), 3),
+                 other=f"unusual for this video (novelty z={z:.1f}); model's closest lesion type: {e['type']}")
+        return e
+
+    # ---- per-video novelty: frames unlike anything else in this video, not already covered above
+    n_novel = 0
+    if CFG.get('novelty', True) and len(E) > 100:
+        progress(0.97, 'Looking for unusual frames (novelty)')
+        Z = novelty_scores(E, exclude=CFG.get('novelty_exclude', 30), k=CFG.get('novelty_k', 10))
+        Zs = np.convolve(np.pad(Z, win // 2, mode='edge'), kernel, 'valid')[:len(Z)]
+        nflag = (Zs >= CFG.get('novelty_z', 4.0)) & ~flag
+        ngroups = []
+        for t in np.where(nflag)[0]:
+            if ngroups and t - ngroups[-1][-1] <= CFG['gap_frames']:
+                ngroups[-1].append(t)
+            else:
+                ngroups.append([t])
+        ngroups = sorted((np.array(g[:mx]) for g in ngroups if len(g) >= CFG['min_event_frames']),
+                         key=lambda g: -Zs[g].max())[:CFG.get('novelty_max_events', 30)]
+        for g in ngroups:
+            e = make_event([g]); e['novel_z'] = float(Zs[g].max())
+            events.append(mark_novel(e)); n_novel += 1
     n_before = len(events)
 
     # ---- de-duplicate: same suggested lesion + similar appearance + close in time -> one candidate
@@ -267,11 +352,17 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
                 clusters.append({'seed': i, 'members': [i], 'lo': e['start_sec'], 'hi': e['end_sec']})
             else:
                 home['members'].append(i); home['lo'] = min(home['lo'], e['start_sec']); home['hi'] = max(home['hi'], e['end_sec'])
-        events = [events[c['seed']] if len(c['members']) == 1 else
-                  make_event(sorted([x for i in c['members'] for x in events[i]['segs']], key=lambda x: x[0]))
-                  for c in clusters]
+        def rebuild(c):
+            seed = events[c['seed']]
+            if len(c['members']) == 1:
+                return seed
+            e = make_event(sorted([x for i in c['members'] for x in events[i]['segs']], key=lambda x: x[0]))
+            if 'novel_z' in seed:
+                e['novel_z'] = max(events[i]['novel_z'] for i in c['members']); mark_novel(e)
+            return e
+        events = [rebuild(c) for c in clusters]
     for e in events:
-        for x in ('k', 'emb', 'segs'):
+        for x in ('k', 'emb', 'segs', 'novel_z'):
             e.pop(x, None)
     events = sorted(events, key=lambda e: -e['peak'])[:CFG['max_events']]
     for n, e in enumerate(sorted(events, key=lambda e: e['start_sec']), 1):
@@ -281,9 +372,9 @@ def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=N
     stats = {'frames_analysed': len(frame_no), 'video_frames': n_total, 'fps': round(fps, 2),
              'seconds': round(time.time() - t0, 1), 'thumbnails_to_review': shown,
              'raw_switches': int((np.diff(P.argmax(1)) != 0).sum()), 'hmm_switches': int((np.diff(hmm) != 0).sum()),
-             'candidates_before_dedup': n_before, 'candidates_after_dedup': len(events)}
+             'candidates_before_dedup': n_before, 'novelty_candidates': n_novel, 'candidates_after_dedup': len(events)}
     data = {'video_id': title, 'title': title, 'duration': hms(n_total / fps), 'n_frames_analysed': len(frame_no),
-            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions, 'review_labels': lesions + [c for c in ('erosion', 'angiectasia', 'lymphangiectasia', 'colitis') if c not in lesions] + ['other'],
+            'flag_share': f'{covered / len(frame_no):.1%}', 'thresholds': model.thr, 'lesions': lesions, 'review_labels': lesions + [c for c in ('erosion', 'angiectasia', 'lymphangiectasia', 'colitis') if c not in lesions] + (['unusual'] if any(e['type'] == 'unusual' for e in events) else []) + ['other'],
             'info': INFO, 'events': events, 'stats': stats}
     progress(1.0, f'Done: {len(events)} candidate regions ({n_before} before removing duplicates), {shown} thumbnails to review')
     return data

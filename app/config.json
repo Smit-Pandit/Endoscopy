@@ -33,5 +33,26 @@
  "dedup_same_type_only": true,
  "thumb_diversity_sim": 0.97,
  "dedup_max_span_sec": 90,
- "hmm_can_flag": false
+ "hmm_can_flag": false,
+ "models": [
+  {
+   "dir": "../galar_only_biomedclip",
+   "use": [
+    "polyp",
+    "angiectasia"
+   ]
+  },
+  {
+   "dir": "../cv2024_galar_biomedclip",
+   "use": [
+    "ulcer",
+    "bleeding"
+   ]
+  }
+ ],
+ "novelty": true,
+ "novelty_z": 4.0,
+ "novelty_k": 10,
+ "novelty_exclude": 30,
+ "novelty_max_events": 30
 }
