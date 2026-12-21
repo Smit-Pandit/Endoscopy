@@ -12,6 +12,8 @@ sample videos/
 optional/
 old/
 data/
+galar_emb/
+temporal_results/
 galar_only_biomedclip/
 Labels/
 cv2024_galar_endofm/
