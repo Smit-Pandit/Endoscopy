@@ -63,8 +63,8 @@ function d(id){ const e = DATA.events.find(e => e.id === id); if(!dec[id]) dec[i
 
 document.getElementById('title').textContent = DATA.title;
 document.getElementById('meta').textContent =
-  `Video ${DATA.duration} · ${DATA.n_frames_analysed} frames analysed · ${DATA.events.length} candidate regions covering ${DATA.flag_share} of the video · sensitivity-first thresholds: ` +
-  Object.entries(DATA.thresholds).map(([k,v]) => `${k} ≥ ${pct(v)}`).join(', ') +
+  `Video ${DATA.duration} · ${DATA.n_frames_analysed} frames analysed · ${DATA.events.length} candidate regions covering ${DATA.flag_share} of the video · ` +
+  (DATA.rule || 'sensitivity-first thresholds: ' + Object.entries(DATA.thresholds).map(([k,v]) => `${k} ≥ ${pct(v)}`).join(', ')) +
   (DATA.stats ? ` · analysed in ${Math.round(DATA.stats.seconds / 60)} min · ${DATA.stats.thumbnails_to_review} thumbnails to review` +
    (DATA.stats.candidates_before_dedup > DATA.events.length ? ` · ${DATA.stats.candidates_before_dedup - DATA.events.length} duplicates merged` : '') : '');
 document.getElementById('reviewer').value = state.reviewer || '';
@@ -165,7 +165,7 @@ function buildReport(){
   conf.forEach(e => { const l = dec[e.id].label; (groups[l] = groups[l] || []).push(e); });
   const impression = Object.keys(groups).length
     ? 'Findings: ' + Object.entries(groups).map(([l, v]) => `${nice(l).toLowerCase()} (${v.length} region${v.length > 1 ? 's' : ''})`).join('; ') + '.'
-    : 'No ulcer, polyp or bleeding confirmed on review.';
+    : 'No finding was confirmed on review.';
   const notSeen = DATA.lesions.filter(c => !groups[c]).map(nice);
   const row = (e, n) => { const x = dec[e.id], t = e.thumbs[x.key || 0];
     return `<tr><td>${n}</td><td><b>${esc(nice(x.label))}</b>${x.label !== e.type ? `<br><small>model suggested ${esc(nice(e.type))}</small>` : ''}</td>
@@ -182,12 +182,12 @@ function buildReport(){
   <div class="noprint" style="text-align:right"><button onclick="window.print()">Print / save as PDF</button></div>
   <h1>Capsule endoscopy report</h1>
   <div>${esc(DATA.title)} · video length ${DATA.duration} · reviewed by ${esc(rev)} on ${new Date().toISOString().slice(0,10)}</div>
-  <h2>Impression</h2><div class="imp"><b>${esc(impression)}</b>${notSeen.length ? '<br>Not seen: ' + esc(notSeen.join(', ')) + '.' : ''}</div>
+  <h2>Impression</h2><div class="imp"><b>${esc(impression)}</b>${notSeen.length ? '<br>Not among the confirmed findings: ' + esc(notSeen.join(', ')) + '.' : ''}</div>
   <h2>Confirmed findings</h2>${conf.length ? table(conf) : '<p>None.</p>'}
   ${uns.length ? `<h2>Uncertain, for second opinion</h2>${table(uns)}` : ''}
   ${explain ? `<h2>What these findings mean</h2><ul>${explain}</ul>` : ''}
-  <h2>How this report was made</h2><p style="font-size:12px">An AI model (fine-tuned BiomedCLIP with temporal HMM smoothing) screened
-  ${DATA.n_frames_analysed} frames and flagged ${DATA.events.length} candidate regions (${DATA.flag_share} of the video) using sensitivity-first thresholds.
+  <h2>How this report was made</h2><p style="font-size:12px">An AI model (${esc(DATA.method || 'fine-tuned BiomedCLIP with temporal HMM smoothing')}) screened
+  ${DATA.n_frames_analysed} frames and flagged ${DATA.events.length} candidate regions (${DATA.flag_share} of the video) using ${esc(DATA.rule || 'sensitivity-first thresholds')}.
   The reviewer confirmed ${conf.length}, rejected ${nrej}, marked ${uns.length} as uncertain${npend ? ` and left ${npend} unreviewed` : ''}.
   Only reviewer-confirmed findings appear in the impression.</p>
   <div class="note"><b>AI-assisted report.</b> Candidate regions were selected by software and every finding above was confirmed by the named reviewer.

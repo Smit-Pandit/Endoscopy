@@ -28,6 +28,10 @@ INFO = {
                 'Added by the reviewer; the model does not detect this directly.'),
     'unusual': ('Unusual frame', 'Not matched to a lesion type: this part of the video looks unlike the rest of it '
                 '(novelty detection). Review it and pick the right label, or reject it.'),
+    'erythema': ('Erythema', 'Redness of the bowel lining. It is a non-specific sign, often of mild irritation or inflammation.'),
+    'cancer': ('Suspected tumour', 'An area that may be a tumour. It always needs specialist assessment and usually a tissue sample.'),
+    'foreign_body': ('Foreign body', 'An object that is not part of the bowel, such as a tablet or a retained item.'),
+    'review': ('Abnormal area, type not given', 'The software flagged this area as abnormal and the reviewer agreed, but no specific type was chosen.'),
     'other': ('Other finding', "A finding outside the model's categories, described in the reviewer note."),
 }
 
@@ -152,6 +156,12 @@ class Ensemble:
 
 
 def Model():
+    import dinov3_engine
+    engine, path = CFG.get('engine', 'auto'), dinov3_engine.model_file(CFG)
+    if os.environ.get('CAPSULE_DUMMY_MODEL') != '1' and (engine == 'dinov3' or (engine == 'auto' and os.path.exists(path))):
+        if not os.path.exists(path):
+            raise RuntimeError(f'Model file not found: {path}')
+        return dinov3_engine.DinoTCN(path)
     specs = CFG.get('models')
     return Ensemble(specs) if specs else SingleModel()
 
@@ -219,6 +229,9 @@ def hmm_smooth(P, classes):
 # ----------------------------------------------------------------------------- main
 def analyse(video_path, model, title, progress=lambda frac, msg: None, every_n=None):
     every_n = every_n or CFG['every_n']
+    if getattr(model, 'temporal', False):      # fine-tuned DINOv3 + TCN
+        import dinov3_engine
+        return dinov3_engine.analyse(video_path, model, title, progress, every_n, CFG, hms, thumb_b64, INFO)
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError('Could not open the video file (unsupported format?)')

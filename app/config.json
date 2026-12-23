@@ -1,4 +1,11 @@
 {
+ "engine": "auto",
+ "dinov3_model": "../dinov3_final/final_model.pt",
+ "review_share": 0.1,
+ "clip_gap": 30,
+ "clip_max_len": 400,
+ "thumbs_per_clip": 12,
+ "dinov3_batch_size": 64,
  "model_dir": "../cv2024_galar_biomedclip",
  "port": 8765,
  "every_n": 5,

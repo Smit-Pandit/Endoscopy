@@ -24,7 +24,7 @@ app/reviews/
 app/uploads/
 cer_kfd.py
 cer_kfd_LICENSE.txt
-
+results/
 # Python
 __pycache__/
 *.py[cod]
@@ -78,3 +78,11 @@ Desktop.ini
 # Local databases
 *.sqlite
 *.sqlite3
+
+# Large files (GitHub refuses files over 100 MB)
+dinov3_final/
+*.zip
+*.7z
+*.pt
+*.pth
+*.npz
